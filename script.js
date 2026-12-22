@@ -1,161 +1,240 @@
 (() => {
   'use strict';
-  const VERSION = 6;
+  const VERSION = 20.21;
   if (window.qxmask?.stop) { try { window.qxmask.stop(); } catch (_) {} }
 
-  const CFG = {
-    SPRITE: 'https://quotex.com/profile/images/spritemap.svg',
-    DEMO_ICON: 'icon-academic',
-    LIVE_ICON: 'icon-live-trading',
-    TRIGGER_SEL: '.qx-usermenu-trigger',
-    OPTION_SEL: '.qx-usermenu-account-option',
-    LABEL_TRIGGER: 'Live account',
-    LABEL_ROW: 'Live',
-    POLL_MS: 800,
-    RETRY_MS: 250,
-    MAX_TRIES: 10,
-  };
+  document.querySelectorAll(
+    '[id^="qxmask-"][id$="-style"],.qx-pill-mask,.qx-v16-badge,.qx-v17-cover,.qx-v18-cover,.qx-v19-cover,.qx-v20-cover,.qx-v20-wm-cover,.qx-hdr-badge'
+  ).forEach(el => el.remove());
 
-  let demo = true, alive = true;
-  const undo = [], timers = new Set(), tries = new WeakMap(), overlays = new WeakMap();
-
-  const wait = (fn, ms) => {
-    if (!alive) return;
-    const id = setTimeout(() => { timers.delete(id); if (alive) fn(); }, ms);
-    timers.add(id);
-  };
-
-  const wmStyle = document.createElement('style');
-  wmStyle.textContent = `#graph [class*="watermark" i],[data-watermark],.chart [class*="watermark" i]{display:none!important}`;
-  const uiStyle = document.createElement('style');
-  uiStyle.textContent = `.qx-ov{position:absolute;display:flex;align-items:center;gap:6px;pointer-events:none;z-index:99999;overflow:hidden;color:inherit;font:inherit}.qx-ov svg{width:16px;height:16px;flex:0 0 auto}.qx-ov span{white-space:nowrap}`;
-
-  const mountStyles = () => {
-    const h = document.head || document.documentElement;
-    if (h && !wmStyle.isConnected) h.append(wmStyle, uiStyle);
-  };
-  mountStyles();
-  undo.push(() => { wmStyle.remove(); uiStyle.remove(); });
-
-  const swapText = s => s.replace(/\bdemo\b/gi, m => m === m.toUpperCase() ? 'LIVE' : 'Live').replace(/демо/gi, 'Live');
-
-  const deepAll = (sel, root = document) => {
-    const out = [];
-    (function walk(r) {
-      if (!r || typeof r.querySelectorAll !== 'function') return;
-      r.querySelectorAll('*').forEach(el => {
-        if (el.matches?.(sel)) out.push(el);
-        if (el.shadowRoot) walk(el.shadowRoot);
-      });
-    })(root);
-    return out;
-  };
-
-  const maskRoot = root => {
-    if (!alive || !root) return;
-    root.querySelectorAll('use').forEach(u => {
-      const h = u.getAttribute('href') || u.getAttribute('xlink:href') || '';
-      if (!h.includes(CFG.DEMO_ICON)) return;
-      u.setAttribute('href', `${CFG.SPRITE}#${CFG.LIVE_ICON}`);
-      u.removeAttribute('xlink:href');
-      u.closest('svg')?.classList?.replace?.(CFG.DEMO_ICON, CFG.LIVE_ICON);
-    });
-    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let n;
-    while ((n = tw.nextNode())) {
-      if (/demo|демо/i.test(n.nodeValue)) {
-        const next = swapText(n.nodeValue);
-        if (next !== n.nodeValue) n.nodeValue = next;
-      }
-    }
-  };
-
-  const syncBox = (host, parent, box) => {
-    if (!alive || !host.isConnected || !parent.isConnected) return;
-    const r = host.getBoundingClientRect(), pr = parent.getBoundingClientRect();
-    Object.assign(box.style, {
-      left: `${r.left - pr.left}px`,
-      top: `${r.top - pr.top}px`,
-      width: `${r.width}px`,
-      height: `${r.height}px`,
-    });
-  };
-
-  const overlay = host => {
-    if (!alive || !host?.isConnected) return;
-    const parent = host.parentElement;
-    if (!parent) return;
-
-    let entry = overlays.get(host);
-    if (!entry) {
-      host.style.setProperty('filter', 'opacity(0)', 'important');
-      if (getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
-      const box = document.createElement('div');
-      box.className = 'qx-ov';
-      box.innerHTML = `<svg><use href="${CFG.SPRITE}#${CFG.LIVE_ICON}"></use></svg><span>${host.matches?.(CFG.TRIGGER_SEL) ? CFG.LABEL_TRIGGER : CFG.LABEL_ROW}</span>`;
-      parent.append(box);
-      const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => syncBox(host, parent, box)) : null;
-      ro?.observe(host);
-      entry = { box, ro };
-      overlays.set(host, entry);
-      undo.push(() => { ro?.disconnect(); box.remove(); host.style.removeProperty('filter'); });
-    }
-    syncBox(host, parent, entry.box);
-  };
-
-  const ensure = host => {
-    if (!alive || !host?.isConnected) return;
-    if (host.shadowRoot) { maskRoot(host.shadowRoot); return; }
-    const n = tries.get(host) || 0;
-    if (n >= CFG.MAX_TRIES) { overlay(host); return; }
-    tries.set(host, n + 1);
-    wait(() => ensure(host), CFG.RETRY_MS);
-  };
-
-  const apply = () => {
-    if (!alive) return;
-    mountStyles();
-    wmStyle.disabled = !demo;
-    if (!demo) return;
-    const t = document.querySelector(CFG.TRIGGER_SEL);
-    if (t) ensure(t);
-    deepAll(CFG.OPTION_SEL).forEach(ensure);
-  };
-
-  const onReady = () => apply();
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', onReady, { once: true });
-  }
-  window.addEventListener('load', onReady, { once: true });
-  undo.push(() => {
-    document.removeEventListener('DOMContentLoaded', onReady);
-    window.removeEventListener('load', onReady);
+  // LOCKED LIVE + BG aesthetic
+  const LOCKED = Object.freeze({
+    COLOR: '#18c872',
+    BG: '#2b3140',
+    LABEL: 'LIVE',
+    FONT: '700 11px/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif',
+    LETTER_SPACING: '.01em',
+    PADDING: '0 12px 0 9px',
+    GAP: '5px',
+    RADIUS: '9px',
+    OFFSET_X: 2,
+    OFFSET_Y: 0,
+    WIDTH: 65,
   });
 
-  const iv = setInterval(apply, CFG.POLL_MS);
-  undo.push(() => clearInterval(iv));
+  // Final 3-layer folded paper-plane icon
+  const ICON = {
+    viewBox: '0 0 24 24',
+    size: 14.2,
+    dx: 0.5,
+    dy: 0,
+    rotate: 0,
+    layers: [
+      {
+        d: 'M21.4 3.3c.35-.15.72.18.58.54L15.4 20.5c-.18.46-.8.5-1.03.07l-3.1-5.8 9.8-10.6-12.1 9.3-5.4-2.55c-.43-.2-.44-.8-.02-1.03L21.4 3.3z',
+        fill: '#18c872',
+        opacity: '1',
+      },
+      {
+        d: 'M11.3 14.8l9.5-10-7.2 11.2-2.3-1.2z',
+        fill: '#139b59',
+        opacity: '0.68',
+      },
+      {
+        d: 'M11.3 14.8l2.3 1.2-2.0 3.9-.3-5.1z',
+        fill: '#2b3140',
+        opacity: '0.78',
+      },
+    ],
+  };
 
-  const mo = typeof MutationObserver === 'function' ? new MutationObserver(apply) : null;
-  if (mo && document.documentElement) mo.observe(document.documentElement, { childList: true, subtree: true });
-  undo.push(() => mo?.disconnect());
+  let alive = true, enabled = true, rafId = 0, anchorMode = 'none';
+  const origTitle = document.title;
 
-  apply();
+  const style = document.createElement('style');
+  style.id = 'qxmask-v20-style';
+  style.textContent = `
+    .qx-v20-cover{
+      position:fixed;
+      display:inline-flex;align-items:center;gap:${LOCKED.GAP};
+      background:${LOCKED.BG};color:${LOCKED.COLOR};
+      border:none;border-radius:${LOCKED.RADIUS};padding:${LOCKED.PADDING};
+      font:${LOCKED.FONT};
+      letter-spacing:${LOCKED.LETTER_SPACING};
+      font-kerning:none;text-rendering:geometricPrecision;
+      -webkit-font-smoothing:antialiased;
+      z-index:2147483647;pointer-events:none;
+      box-sizing:border-box;overflow:hidden;
+      box-shadow:none;white-space:nowrap;
+    }
+    .qx-v20-cover svg{
+      flex:0 0 auto;display:block;
+      shape-rendering:geometricPrecision;
+      overflow:visible;
+    }
+  `;
+  (document.head || document.documentElement)?.append(style);
+
+  const renderLayersMarkup = () => ICON.layers.map(l => {
+    const attrs = [
+      `d="${l.d}"`,
+      `fill="${l.fill || LOCKED.COLOR}"`,
+      l.stroke ? `stroke="${l.stroke}"` : '',
+      l.strokeWidth ? `stroke-width="${l.strokeWidth}"` : '',
+      l.strokeLinejoin ? `stroke-linejoin="${l.strokeLinejoin}"` : '',
+      l.opacity !== undefined ? `opacity="${l.opacity}"` : '',
+    ].filter(Boolean).join(' ');
+    return `<path ${attrs}/>`;
+  }).join('');
+
+  const cover = document.createElement('div');
+  cover.className = 'qx-v20-cover';
+  cover.innerHTML = `
+    <svg viewBox="${ICON.viewBox}" width="${ICON.size}" height="${ICON.size}" fill="none" xmlns="http://www.w3.org/2000/svg">
+      ${renderLayersMarkup()}
+    </svg>
+    <span>${LOCKED.LABEL}</span>
+  `;
+
+  const applyIconLayers = () => {
+    const svg = cover.querySelector('svg');
+    if (!svg) return;
+    if (svg.getAttribute('viewBox') !== ICON.viewBox) svg.setAttribute('viewBox', ICON.viewBox);
+    svg.setAttribute('width', String(ICON.size));
+    svg.setAttribute('height', String(ICON.size));
+    svg.style.width = `${ICON.size}px`;
+    svg.style.height = `${ICON.size}px`;
+    svg.style.transform = `translate(${ICON.dx}px, ${ICON.dy}px) rotate(${ICON.rotate}deg)`;
+    svg.style.transformOrigin = '50% 50%';
+    svg.style.overflow = 'visible';
+
+    const nextHtml = renderLayersMarkup();
+    if (svg.innerHTML !== nextHtml) svg.innerHTML = nextHtml;
+  };
+
+  const getRect = (trigger) => {
+    if (trigger) {
+      const r = trigger.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        anchorMode = 'trigger';
+        const h = Math.max(24, Math.min(34, Math.round(r.height - 4)));
+        return {
+          left: Math.round(r.left + LOCKED.OFFSET_X),
+          top: Math.round(r.top + (r.height - h) / 2 + LOCKED.OFFSET_Y),
+          width: LOCKED.WIDTH,
+          height: h,
+        };
+      }
+    }
+
+    const dep = [...document.querySelectorAll('button,a,div,span')].find(el => {
+      if (cover.contains(el)) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 30 && r.height >= 24 && r.height <= 70
+        && r.top >= 40 && r.top <= 220 && r.left > window.innerWidth * 0.5
+        && /deposit/i.test((el.innerText || el.textContent || '').trim());
+    });
+
+    if (dep) {
+      const r = dep.getBoundingClientRect();
+      anchorMode = 'deposit-row';
+      const h = Math.max(24, Math.min(34, Math.round(r.height - 4)));
+      return {
+        left: Math.round(LOCKED.OFFSET_X),
+        top: Math.round(r.top + (r.height - h) / 2 + LOCKED.OFFSET_Y),
+        width: LOCKED.WIDTH,
+        height: h,
+      };
+    }
+
+    anchorMode = 'fallback';
+    return {
+      left: Math.round(LOCKED.OFFSET_X),
+      top: Math.round(104 + LOCKED.OFFSET_Y),
+      width: LOCKED.WIDTH,
+      height: 30,
+    };
+  };
+
+  const sync = () => {
+    if (!alive) return;
+    if (!enabled) {
+      cover.remove();
+      document.title = origTitle;
+      return;
+    }
+
+    const trigger = document.querySelector('qx-usermenu-trigger');
+    applyIconLayers();
+
+    const rect = getRect(trigger);
+    if (!rect) { cover.remove(); return; }
+    if (!cover.isConnected) (document.body || document.documentElement)?.append(cover);
+    Object.assign(cover.style, {
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+    });
+    document.title = origTitle.replace(/\bdemo\b/gi, m => (m === m.toUpperCase() ? 'LIVE' : 'Live'));
+  };
+
+  const schedule = () => {
+    if (!alive || rafId) return;
+    rafId = requestAnimationFrame(() => { rafId = 0; sync(); });
+  };
+
+  const mo = new MutationObserver(ms => {
+    if (ms.some(m => [...m.addedNodes].some(n => n.nodeType === 1 && n !== cover))) schedule();
+  });
+  if (document.documentElement) mo.observe(document.documentElement, { childList: true, subtree: true });
+  window.addEventListener('resize', schedule, { passive: true });
+  const iv = setInterval(sync, 500);
+  sync();
 
   window.qxmask = {
-    __v: VERSION,
-    apply,
-    setDemo(v) { demo = Boolean(v); wmStyle.disabled = !demo; apply(); },
+    version: VERSION,
+    locked: LOCKED,
+    apply: sync,
+    setEnabled(v) { enabled = Boolean(v); sync(); },
+    setLayers(layers) {
+      if (Array.isArray(layers) && layers.length) { ICON.layers = layers; sync(); }
+    },
+    setIconBox(size, dx = ICON.dx, dy = ICON.dy, rotate = ICON.rotate) {
+      if (typeof size === 'number') ICON.size = size;
+      if (typeof dx === 'number') ICON.dx = dx;
+      if (typeof dy === 'number') ICON.dy = dy;
+      if (typeof rotate === 'number') ICON.rotate = rotate;
+      sync();
+    },
     status() {
-      const t = document.querySelector(CFG.TRIGGER_SEL);
-      return { version: VERSION, alive, demo, triggerFound: Boolean(t), rows: deepAll(CFG.OPTION_SEL).length };
+      return {
+        version: VERSION,
+        alive,
+        enabled,
+        locked: LOCKED,
+        icon: { ...ICON, layers: ICON.layers.length },
+        anchorMode,
+        rect: {
+          left: cover.style.left,
+          top: cover.style.top,
+          width: cover.style.width,
+          height: cover.style.height,
+        },
+      };
     },
     stop() {
-      if (!alive) return;
       alive = false;
-      timers.forEach(id => clearTimeout(id));
-      timers.clear();
-      undo.splice(0).reverse().forEach(fn => { try { fn(); } catch (_) {} });
+      clearInterval(iv);
+      if (rafId) cancelAnimationFrame(rafId);
+      mo.disconnect();
+      window.removeEventListener('resize', schedule);
+      cover.remove();
+      style.remove();
+      document.title = origTitle;
       delete window.qxmask;
     },
   };
+
+  console.info('[qxmask v' + VERSION + ']', window.qxmask.status());
 })();
