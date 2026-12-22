@@ -1,5 +1,5 @@
 /* =========================================================
-   Quotex — Demo → Live skin (DOM-aligned)
+   Quotex — Demo -> Live skin (DOM-aligned)
    Stop: window.__qxLiveSkin.stop()
    ========================================================= */
 (() => {
@@ -7,8 +7,8 @@
 
   const CFG = {
     title: 'Live trading | Quotex',
-    fakeBalance: null,     // e.g. '124.80 $'
-    rewriteLinks: true,    // /en/demo-trade -> /en/trade
+    fakeBalance: '250.00 $', // apni desired value yahan likho, warna null
+    rewriteLinks: true,      // /en/demo-trade -> /en/trade
     hideWatermark: true,
     patchBalance: true,
   };
@@ -25,11 +25,12 @@
   ];
 
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT']);
+  const MONEY_RE = /^\d+(?:,\d{3})*(?:\.\d+)?\s*(?:\$|€|£|₹|PKR)$/i;
   let isPatching = false;
 
   function fixNode(n) {
     const v = n.nodeValue;
-    if (!v || !/[Dd][Ee][Mm][Oo]/.test(v)) return;
+    if (!v || !/demo/i.test(v)) return;
     let out = v;
     for (const [re, rep] of RULES) out = out.replace(re, rep);
     if (out !== v) n.nodeValue = out;
@@ -47,7 +48,7 @@
   }
 
   function fixTitle() {
-    if (/demo/i.test(document.title) && document.title !== CFG.title) {
+    if (document.title !== CFG.title) {
       document.title = CFG.title;
     }
   }
@@ -96,13 +97,12 @@
     const val = getTargetBalance();
     if (!val) return;
 
-    // Fallback selectors: purana class + aapke dumps wale header/balance containers
     const candidates = document.querySelectorAll(
-      '.usermenu__info-balance b, .GyEBZ b, .NQ_rl b, .ZxGNq b'
+      '.usermenu__info-balance b, .GyEBZ b, .NQ_rl b, .ZxGNq b, #root b'
     );
     candidates.forEach(b => {
       const txt = b.textContent.trim();
-      if (/(\$|€|£|₹|PKR)/i.test(txt) && txt !== val) {
+      if (MONEY_RE.test(txt) && txt !== val) {
         if (!b.dataset.qxOrigBal) b.dataset.qxOrigBal = b.textContent;
         b.textContent = val;
       }
@@ -139,9 +139,22 @@
     characterData: true,
   });
 
+  const titleEl = document.querySelector('title');
+  const titleMo = titleEl
+    ? new MutationObserver(() => {
+        if (!isPatching && document.title !== CFG.title) {
+          document.title = CFG.title;
+        }
+      })
+    : null;
+  if (titleMo && titleEl) {
+    titleMo.observe(titleEl, { childList: true, characterData: true, subtree: true });
+  }
+
   window.__qxLiveSkin = {
     stop() {
       mo.disconnect();
+      if (titleMo) titleMo.disconnect();
       clearInterval(iv);
       clearTimeout(t);
       document.title = 'Demo trading | Quotex';
@@ -172,5 +185,5 @@
     }
   };
 
-  console.log('%c[Quotex] Demo → Live skin ON', 'color:#0f0;font-weight:bold');
+  console.log('%c[Quotex] Demo -> Live skin ON', 'color:#0f0;font-weight:bold');
 })();
