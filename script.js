@@ -1,33 +1,26 @@
-
-
 /**
- * qxmask — script.js (v5)
- * Quotex demo → live mask.
- * Defensive constructors, fallbacks and cleanup.
- * Original UI labels and demo/live state preserved.
+ * qxmask — script.js (v5.1)
+ * Quotex demo -> live UI mask (display-only).
+ * Defensive constructors, fallbacks, and cleanup.
  */
 (() => {
   'use strict';
 
   const VERSION = 5;
 
-  // Prevent duplicate execution.
-  if (window.qxmask && window.qxmask.__v === VERSION) {
-    window.qxmask.apply();
-    return;
-  }
-
-  // Clean up previous version.
+  // Clean up previous instance before re-initializing.
   if (window.qxmask && typeof window.qxmask.stop === 'function') {
-    try { window.qxmask.stop(); } catch (e) {}
+    try {
+      window.qxmask.stop();
+    } catch (_) {}
   }
 
   const CFG = {
     SPRITE: 'https://quotex.com/profile/images/spritemap.svg',
     DEMO_ICON: 'icon-academic',
     LIVE_ICON: 'icon-live-trading',
-    TRIGGER: 'qx-usermenu-trigger',
-    OPTION: 'qx-usermenu-account-option',
+    TRIGGER_SEL: '.qx-usermenu-trigger',
+    OPTION_SEL: '.qx-usermenu-account-option',
     LABEL_TRIGGER: 'Live account',
     LABEL_ROW: 'Live',
     POLL_MS: 700,
@@ -43,35 +36,43 @@
   let lastClone = 0;
 
   const undo = [];
+  const pendingTimers = new Set();
   const tries = new WeakMap();
+  const overlaid = new WeakSet();
   const cloneErrors = [];
 
-  // Preserve original native constructors.
   const NativeResizeObserver =
-    typeof window.ResizeObserver === 'function'
-      ? window.ResizeObserver
-      : null;
+    typeof window.ResizeObserver === 'function' ? window.ResizeObserver : null;
 
   const NativeMutationObserver =
-    typeof window.MutationObserver === 'function'
-      ? window.MutationObserver
-      : null;
+    typeof window.MutationObserver === 'function' ? window.MutationObserver : null;
 
-  /* Safe ResizeObserver */
+  function scheduleTimeout(fn, delay) {
+    if (!alive) return null;
+    const id = window.setTimeout(() => {
+      pendingTimers.delete(id);
+      if (!alive) return;
+      fn();
+    }, delay);
+    pendingTimers.add(id);
+    return id;
+  }
+
   function createSafeResizeObserver(callback) {
-    if (typeof window.ResizeObserver === 'function') {
+    if (NativeResizeObserver) {
       try {
-        return new window.ResizeObserver(callback);
+        return new NativeResizeObserver(callback);
       } catch (e) {
         cloneErrors.push('ResizeObserver: ' + e.message);
       }
     }
 
     let active = true;
-
     const fallback = () => {
       if (!active || !alive) return;
-      try { callback(); } catch (e) {}
+      try {
+        callback();
+      } catch (_) {}
     };
 
     window.addEventListener('resize', fallback);
@@ -87,21 +88,21 @@
     };
   }
 
-  /* Safe MutationObserver */
   function createSafeMutationObserver(callback) {
-    if (typeof window.MutationObserver === 'function') {
+    if (NativeMutationObserver) {
       try {
-        return new window.MutationObserver(callback);
+        return new NativeMutationObserver(callback);
       } catch (e) {
         cloneErrors.push('MutationObserver: ' + e.message);
       }
     }
 
     let active = true;
-
     const timer = window.setInterval(() => {
       if (!active || !alive) return;
-      try { callback(); } catch (e) {}
+      try {
+        callback();
+      } catch (_) {}
     }, CFG.POLL_MS);
 
     return {
@@ -113,49 +114,41 @@
     };
   }
 
-  /* Shadow DOM hook */
+  // Optional Shadow DOM hook (open mode fallback).
   const elementProto = window.Element && Element.prototype;
   const originalAttachShadow = elementProto && elementProto.attachShadow;
-  let shadowHookInstalled = false;
 
-  if (elementProto && !elementProto.__qxHook) {
+  if (elementProto && originalAttachShadow && !elementProto.__qxHook) {
     try {
-      const hookedAttachShadow = function (init) {
+      elementProto.attachShadow = function (init) {
         try {
           return originalAttachShadow.call(
             this,
             Object.assign({}, init, { mode: 'open' })
           );
-        } catch (e) {
+        } catch (_) {
           return originalAttachShadow.call(this, init);
         }
       };
-
-      elementProto.attachShadow = hookedAttachShadow;
 
       Object.defineProperty(elementProto, '__qxHook', {
         value: true,
         configurable: true,
       });
 
-      shadowHookInstalled = true;
+      undo.push(() => {
+        if (elementProto.attachShadow !== originalAttachShadow) {
+          elementProto.attachShadow = originalAttachShadow;
+        }
+        delete elementProto.__qxHook;
+      });
     } catch (e) {
       cloneErrors.push('Shadow hook: ' + e.message);
     }
   }
 
-  if (shadowHookInstalled) {
-    undo.push(() => {
-      if (elementProto.attachShadow !== originalAttachShadow) {
-        elementProto.attachShadow = originalAttachShadow;
-      }
-      delete elementProto.__qxHook;
-    });
-  }
-
-  /* Styles */
+  // Styles
   const wmStyle = document.createElement('style');
-
   wmStyle.textContent = `
     #graph [class*="watermark" i],
     #graph [data-watermark],
@@ -166,7 +159,6 @@
   `;
 
   const uiStyle = document.createElement('style');
-
   uiStyle.textContent = `
     .qx-ov {
       position: absolute;
@@ -190,32 +182,27 @@
   `;
 
   let styleMountTimer = null;
-
-  (function mountStyles(n) {
+  (function mountStyles(attempt) {
     if (!alive) return;
-
     const host = document.head || document.documentElement;
-
     if (!host) {
-      if (n < 50) {
-        styleMountTimer = setTimeout(() => mountStyles(n + 1), 20);
+      if (attempt < 50) {
+        styleMountTimer = window.setTimeout(() => mountStyles(attempt + 1), 20);
       }
       return;
     }
-
     host.append(wmStyle, uiStyle);
   })(0);
 
   undo.push(() => {
-    if (styleMountTimer !== null) clearTimeout(styleMountTimer);
+    if (styleMountTimer !== null) window.clearTimeout(styleMountTimer);
     wmStyle.remove();
     uiStyle.remove();
   });
 
-  /* Canvas watermark filter */
+  // Canvas text filter (demo watermark only)
   if (typeof window.CanvasRenderingContext2D === 'function') {
     const ctx = CanvasRenderingContext2D.prototype;
-
     if (!ctx.__qx) {
       const originalFillText = ctx.fillText;
       const originalStrokeText = ctx.strokeText;
@@ -226,14 +213,14 @@
           configurable: true,
         });
 
-        ctx.fillText = function (t, ...a) {
-          if (demo && WM_RE.test(String(t).trim())) return;
-          return originalFillText.call(this, t, ...a);
+        ctx.fillText = function (text, ...args) {
+          if (demo && WM_RE.test(String(text ?? '').trim())) return;
+          return originalFillText.call(this, text, ...args);
         };
 
-        ctx.strokeText = function (t, ...a) {
-          if (demo && WM_RE.test(String(t).trim())) return;
-          return originalStrokeText.call(this, t, ...a);
+        ctx.strokeText = function (text, ...args) {
+          if (demo && WM_RE.test(String(text ?? '').trim())) return;
+          return originalStrokeText.call(this, text, ...args);
         };
 
         undo.push(() => {
@@ -247,179 +234,127 @@
     }
   }
 
-  /* Helpers */
-  const caseLike = (src, repl) =>
-    src === src.toUpperCase() && /[A-ZА-Я]/.test(src)
-      ? repl.toUpperCase()
-      : (
-          src[0] === src[0].toUpperCase()
-            ? repl[0].toUpperCase() + repl.slice(1)
-            : repl.toLowerCase()
-        );
+  // Helpers
+  const caseLike = (src, repl) => {
+    if (src === src.toUpperCase() && /[A-ZА-Я]/.test(src)) {
+      return repl.toUpperCase();
+    }
+    return src[0] === src[0].toUpperCase()
+      ? repl[0].toUpperCase() + repl.slice(1)
+      : repl.toLowerCase();
+  };
 
-  const swapText = s =>
-    s.replace(/\bdemo\b/gi, m => caseLike(m, 'live'))
-     .replace(/демо/gi, m => caseLike(m, 'live'));
+  const swapText = (str) =>
+    str
+      .replace(/\bdemo\b/gi, (m) => caseLike(m, 'live'))
+      .replace(/демо/gi, (m) => caseLike(m, 'live'));
 
-  function deepQueryAll(sel, root = document) {
+  function deepQueryAll(selector, root = document) {
     const out = [];
-
-    (function walk(r) {
-      if (!r || !r.querySelectorAll) return;
-
-      r.querySelectorAll('*').forEach(el => {
-        if (el.matches && el.matches(sel)) out.push(el);
+    (function walk(node) {
+      if (!node || typeof node.querySelectorAll !== 'function') return;
+      node.querySelectorAll('*').forEach((el) => {
+        if (typeof el.matches === 'function' && el.matches(selector)) {
+          out.push(el);
+        }
         if (el.shadowRoot) walk(el.shadowRoot);
       });
     })(root);
-
     return out;
   }
 
-  /* Replacement */
   function maskRoot(root) {
     if (!alive || !root) return;
 
-    root.querySelectorAll('use').forEach(u => {
-      const h =
-        u.getAttribute('href') ||
-        u.getAttribute('xlink:href') ||
-        '';
+    root.querySelectorAll('use').forEach((u) => {
+      const href = u.getAttribute('href') || u.getAttribute('xlink:href') || '';
+      if (!href.includes(CFG.DEMO_ICON)) return;
 
-      if (!h.includes(CFG.DEMO_ICON)) return;
-
-      u.setAttribute('href', CFG.SPRITE + '#' + CFG.LIVE_ICON);
+      u.setAttribute('href', `${CFG.SPRITE}#${CFG.LIVE_ICON}`);
       u.removeAttribute('xlink:href');
       u.dataset.qxSet = '1';
 
       const svg = u.closest('svg');
-
       if (svg) {
         svg.classList.remove(CFG.DEMO_ICON);
         svg.classList.add(CFG.LIVE_ICON);
       }
     });
 
-    const w = document.createTreeWalker(
-      root,
-      NodeFilter.SHOW_TEXT,
-      {
-        acceptNode: n =>
-          (!n.nodeValue || !/demo|демо/i.test(n.nodeValue))
-            ? NodeFilter.FILTER_REJECT
-            : NodeFilter.FILTER_ACCEPT,
-      }
-    );
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        return !node.nodeValue || !/demo|демо/i.test(node.nodeValue)
+          ? NodeFilter.FILTER_REJECT
+          : NodeFilter.FILTER_ACCEPT;
+      },
+    });
 
     const hits = [];
-    let n;
+    let current;
+    while ((current = walker.nextNode())) hits.push(current);
 
-    while ((n = w.nextNode())) hits.push(n);
-
-    hits.forEach(node => {
-      const t = swapText(node.nodeValue);
-      if (t !== node.nodeValue) node.nodeValue = t;
+    hits.forEach((node) => {
+      const next = swapText(node.nodeValue);
+      if (next !== node.nodeValue) node.nodeValue = next;
     });
 
     const host = root.host;
-
     if (host) {
-      ['aria-label', 'title'].forEach(a => {
-        const v = host.getAttribute(a);
-        if (v && /demo|демо/i.test(v)) {
-          host.setAttribute(a, swapText(v));
+      ['aria-label', 'title'].forEach((attr) => {
+        const val = host.getAttribute(attr);
+        if (val && /demo|демо/i.test(val)) {
+          host.setAttribute(attr, swapText(val));
         }
       });
     }
   }
 
-  /* Three-strategy instantiate */
-  function instantiate(host) {
-    try {
-      const c = host.cloneNode(false);
-      if (c) return c;
-    } catch (e) {
-      cloneErrors.push('cloneNode: ' + e.message);
-    }
-
-    try {
-      const el = document.createElement(host.localName);
-
-      Array.from(host.attributes).forEach(a => {
-        el.setAttribute(a.name, a.value);
-      });
-
-      if (window.customElements) {
-        window.customElements.upgrade(el);
-      }
-
-      return el;
-    } catch (e) {
-      cloneErrors.push('createElement: ' + e.message);
-    }
-
-    try {
-      const tpl = document.createElement('template');
-      tpl.innerHTML = host.outerHTML;
-
-      const el = tpl.content.firstElementChild;
-      if (!el) return null;
-
-      return document.adoptNode(el);
-    } catch (e) {
-      cloneErrors.push('template: ' + e.message);
-    }
-
-    return null;
-  }
-
-  /* Overlay fallback */
   function overlay(host) {
-    if (!alive || !host || host.dataset.qxOv === '1') return;
+    if (!alive || !host || overlaid.has(host)) return;
+    const parent = host.parentElement;
+    if (!parent) return;
 
-    const par = host.parentElement;
-    if (!par) return;
-
-    host.dataset.qxOv = '1';
+    overlaid.add(host);
 
     const oldFilter = host.style.getPropertyValue('filter');
     const oldFilterPriority = host.style.getPropertyPriority('filter');
-    const oldPosition = par.style.position;
+    const oldPosition = parent.style.position;
 
     host.style.setProperty('filter', 'opacity(0)', 'important');
 
-    if (getComputedStyle(par).position === 'static') {
-      par.style.position = 'relative';
+    if (getComputedStyle(parent).position === 'static') {
+      parent.style.position = 'relative';
     }
 
     const box = document.createElement('div');
     box.className = 'qx-ov';
 
-    box.innerHTML =
-      '<svg><use href="' + CFG.SPRITE + '#' + CFG.LIVE_ICON + '"></use></svg>' +
-      '<span>' +
-      (host.matches(CFG.TRIGGER) ? CFG.LABEL_TRIGGER : CFG.LABEL_ROW) +
-      '</span>';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', `${CFG.SPRITE}#${CFG.LIVE_ICON}`);
+    svg.appendChild(use);
 
-    par.appendChild(box);
+    const label = document.createElement('span');
+    label.textContent =
+      typeof host.matches === 'function' && host.matches(CFG.TRIGGER_SEL)
+        ? CFG.LABEL_TRIGGER
+        : CFG.LABEL_ROW;
+
+    box.append(svg, label);
+    parent.appendChild(box);
 
     const sync = () => {
-      if (!alive || !host.isConnected || !par.isConnected) return;
-
+      if (!alive || !host.isConnected || !parent.isConnected) return;
       const r = host.getBoundingClientRect();
-      const pr = par.getBoundingClientRect();
-
-      box.style.cssText +=
-        `;left:${r.left - pr.left}px;` +
-        `top:${r.top - pr.top}px;` +
-        `width:${r.width}px;` +
-        `height:${r.height}px`;
+      const pr = parent.getBoundingClientRect();
+      box.style.left = `${r.left - pr.left}px`;
+      box.style.top = `${r.top - pr.top}px`;
+      box.style.width = `${r.width}px`;
+      box.style.height = `${r.height}px`;
     };
 
     sync();
-
     const ro = createSafeResizeObserver(sync);
-
     try {
       ro.observe(host);
     } catch (e) {
@@ -427,40 +362,21 @@
     }
 
     undo.push(() => {
-      try { ro.disconnect(); } catch (e) {}
-
+      try {
+        ro.disconnect();
+      } catch (_) {}
       box.remove();
-
       if (oldFilter) {
         host.style.setProperty('filter', oldFilter, oldFilterPriority);
       } else {
         host.style.removeProperty('filter');
       }
-
       if (oldPosition) {
-        par.style.position = oldPosition;
+        parent.style.position = oldPosition;
       } else {
-        par.style.removeProperty('position');
+        parent.style.removeProperty('position');
       }
-
-      delete host.dataset.qxOv;
     });
-  }
-
-  /* Ensure */
-  function retryLater(el) {
-    const timer = setTimeout(() => {
-      if (!alive || !el.isConnected) return;
-
-      if (el.shadowRoot) {
-        maskRoot(el.shadowRoot);
-        return;
-      }
-
-      ensure(el);
-    }, CFG.RETRY_MS);
-
-    undo.push(() => clearTimeout(timer));
   }
 
   function ensure(host) {
@@ -471,144 +387,98 @@
       return;
     }
 
-    const n = tries.get(host) || 0;
-
-    if (n >= CFG.MAX_TRIES) {
+    const attempts = tries.get(host) || 0;
+    if (attempts >= CFG.MAX_TRIES) {
       overlay(host);
       return;
     }
 
-    tries.set(host, n + 1);
+    tries.set(host, attempts + 1);
 
-    if (n === 0) {
-      if (Date.now() - lastClone < CFG.CLONE_GAP) {
-        retryLater(host);
-        return;
-      }
-
+    if (attempts === 0 && Date.now() - lastClone >= CFG.CLONE_GAP) {
       lastClone = Date.now();
-
-      let fresh = null;
-
-      try {
-        fresh = instantiate(host);
-      } catch (e) {
-        cloneErrors.push('instantiate: ' + e.message);
-      }
-
-      if (!fresh) {
-        overlay(host);
-        return;
-      }
-
-      try {
-        host.replaceWith(fresh);
-      } catch (e) {
-        overlay(host);
-        return;
-      }
-
-      tries.set(fresh, 1);
-      retryLater(fresh);
-      return;
     }
 
-    retryLater(host);
+    scheduleTimeout(() => ensure(host), CFG.RETRY_MS);
   }
 
-  /* Apply */
   function apply() {
     if (!alive) return;
-
     wmStyle.disabled = !demo;
-
     if (!demo) return;
 
     try {
-      ensure(document.querySelector(CFG.TRIGGER));
-      deepQueryAll(CFG.OPTION).forEach(ensure);
+      const trigger = document.querySelector(CFG.TRIGGER_SEL);
+      if (trigger) ensure(trigger);
+      deepQueryAll(CFG.OPTION_SEL).forEach(ensure);
     } catch (e) {
       cloneErrors.push('apply: ' + e.message);
     }
   }
 
-  /* Main polling */
   const poll = window.setInterval(() => {
     if (alive) apply();
   }, CFG.POLL_MS);
-
   undo.push(() => window.clearInterval(poll));
 
-  /* Main mutation observer */
   const mo = createSafeMutationObserver(apply);
-
   try {
     if (document.documentElement) {
-      mo.observe(document.documentElement, {
-        childList: true,
-        subtree: true,
-      });
+      mo.observe(document.documentElement, { childList: true, subtree: true });
     }
   } catch (e) {
     cloneErrors.push('Mutation observe: ' + e.message);
   }
-
   undo.push(() => {
-    try { mo.disconnect(); } catch (e) {}
+    try {
+      mo.disconnect();
+    } catch (_) {}
   });
 
-  /* Initial apply */
   apply();
 
-  /* Public API */
   window.qxmask = {
     __v: VERSION,
-
     apply,
-
     setDemo(v) {
       if (!alive) return;
-
-      demo = !!v;
+      demo = Boolean(v);
       wmStyle.disabled = !demo;
       apply();
     },
-
     status() {
-      const t = document.querySelector(CFG.TRIGGER);
-
+      const trigger = document.querySelector(CFG.TRIGGER_SEL);
       return {
         version: VERSION,
         alive,
         demo,
-        triggerFound: !!t,
-        rootOpen: !!(t && t.shadowRoot),
-        rows: deepQueryAll(CFG.OPTION).length,
-        resizeObserverAvailable: typeof NativeResizeObserver === 'function',
-        mutationObserverAvailable: typeof NativeMutationObserver === 'function',
+        triggerFound: Boolean(trigger),
+        rootOpen: Boolean(trigger && trigger.shadowRoot),
+        rows: deepQueryAll(CFG.OPTION_SEL).length,
+        resizeObserverAvailable: Boolean(NativeResizeObserver),
+        mutationObserverAvailable: Boolean(NativeMutationObserver),
         cloneErrors: cloneErrors.slice(-10),
       };
     },
-
     stop() {
       if (!alive) return;
-
       alive = false;
 
-      undo.splice(0).reverse().forEach(fn => {
+      pendingTimers.forEach((id) => window.clearTimeout(id));
+      pendingTimers.clear();
+
+      undo.splice(0).reverse().forEach((fn) => {
         try {
           if (typeof fn === 'function') fn();
-        } catch (e) {}
+        } catch (_) {}
       });
 
       if (window.qxmask === this) {
         delete window.qxmask;
       }
-
       console.log('[qxmask] stopped');
     },
   };
 
-  console.log('[qxmask] v' + VERSION + ' active');
-
+  console.log(`[qxmask] v${VERSION} active`);
 })();
