@@ -1,102 +1,69 @@
 /* =========================================================
-   Quotex — Safe URL mask + Demo->Live text/icons/attrs + Watermark off
+   Quotex — URL Mask + Title + Safe Text/Watermark (No-Hang)
    Stop: window.__qxLiveSkin.stop()
    ========================================================= */
 (() => {
   'use strict';
 
-  const CFG = {
-    title: 'Live trading | Quotex',
-    hideWatermark: true,
-    patchIcons: true,
-    patchAttrs: true,
-  };
+  const TARGET_TITLE = 'Live trading | Quotex';
+  const origTitle = document.title;
 
   if (window.__qxLiveSkin) window.__qxLiveSkin.stop();
 
-  const RULES = [
-    [/^DEMO$/i, 'LIVE'],
-    [/\bDemo trading\b/gi, 'Live trading'],
-    [/\bDemo account\b/gi, 'Live account'],
-    [/\bDemo\b/gi, 'Live'],
-  ];
-
-  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT']);
-  const origTitle = document.title;
-  let doneMask = false;
-  let isPatching = false;
-
-  // 1) One-shot URL mask: /demo-trade -> /trade (no hooks, no loop)
-  function maskOnce() {
-    if (doneMask) return;
-    const p = location.pathname;
-    if (!/demo-trade/i.test(p)) return;
-    const nextPath = p.replace(/demo-trade/gi, 'trade');
+  // 1) URL mask: /en/demo-trade -> /en/trade
+  const origPath = location.pathname;
+  const maskedPath = origPath.replace(/\/demo-trade(?=\/|$)/i, '/trade');
+  if (maskedPath !== origPath) {
     try {
-      history.replaceState(history.state, '', nextPath + location.search + location.hash);
-      doneMask = true;
+      history.replaceState(history.state, '', maskedPath + location.search + location.hash);
     } catch (_) {}
   }
 
-  // 2) Demo text -> Live
-  function fixNode(n) {
-    const v = n.nodeValue;
-    if (!v || !/demo/i.test(v)) return;
-    let out = v;
-    for (const [re, rep] of RULES) out = out.replace(re, rep);
-    if (out !== v) n.nodeValue = out;
-  }
+  // 2) Title fix
+  try { document.title = TARGET_TITLE; } catch (_) {}
 
-  function walk(root) {
-    if (!root || SKIP.has(root.tagName)) return;
-    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let n;
-    while ((n = w.nextNode())) {
-      const p = n.parentElement;
-      if (!p || SKIP.has(p.tagName)) continue;
-      fixNode(n);
+  // 3) Lightweight text & watermark pass (no MutationObserver loop)
+  function runOnce() {
+    if (document.title !== TARGET_TITLE && /demo/i.test(document.title)) {
+      try { document.title = TARGET_TITLE; } catch (_) {}
     }
-  }
 
-  // 3) Attributes (aria-label, title, alt, data-tooltip)
-  function patchAttrs() {
-    if (!CFG.patchAttrs) return;
-    const attrs = ['aria-label', 'title', 'alt', 'data-tooltip'];
-    document.querySelectorAll('[aria-label],[title],[alt],[data-tooltip]').forEach(el => {
-      for (const attr of attrs) {
-        const val = el.getAttribute(attr);
-        if (!val || !/demo/i.test(val)) continue;
-        const key = 'qxAttr_' + attr;
-        if (!(key in el.dataset)) el.dataset[key] = val;
-        let next = val;
-        for (const [re, rep] of RULES) next = next.replace(re, rep);
-        if (next !== val) el.setAttribute(attr, next);
-      }
-    });
-  }
-
-  // 4) Icons, badges, images + watermark off
-  function patchIconsAndWatermark() {
-    if (CFG.patchIcons) {
-      // SVG <use> href / xlink:href
-      document.querySelectorAll('use').forEach(u => {
-        const href = u.getAttribute('href') || u.getAttribute('xlink:href') || '';
-        if (/demo/i.test(href)) {
-          if (!u.dataset.qxOrigHref) u.dataset.qxOrigHref = href;
-          const next = href.replace(/demo/gi, 'live');
-          if (u.getAttribute('href') !== null) u.setAttribute('href', next);
-          if (u.hasAttribute('xlink:href')) u.setAttribute('xlink:href', next);
+    if (document.body) {
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = w.nextNode())) {
+        const p = n.parentElement;
+        if (!p || /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|INPUT)$/.test(p.tagName)) continue;
+        const v = n.nodeValue;
+        if (v && v.length < 80 && /\bdemo\b/i.test(v)) {
+          n.nodeValue = v.replace(/\bdemo\b/gi, 'Live');
         }
-      });
+      }
 
-      // SVG / icon elements with demo/badge classes or ids
-      document.querySelectorAll(
-        'svg[class*="demo" i], svg[id*="demo" i], i[class*="demo" i], span[class*="demo" i][class*="icon" i], span[class*="demo" i][class*="badge" i]'
-      ).forEach(el => {
-        // Balance/header wrapper ko ghalti se na chhupaye
-        if (el.closest('.GyEBZ, .usermenu__info-balance') && el.querySelector('b')) return;
+      document.querySelectorAll('[class*="watermark" i], [id*="watermark" i]').forEach(el => {
         if (!el.dataset.qxDisp) el.dataset.qxDisp = el.style.display || '';
         el.style.display = 'none';
       });
+    }
+  }
 
-      // <img> with demo src (
+  runOnce();
+  const t1 = setTimeout(runOnce, 600);
+  const t2 = setTimeout(runOnce, 2000);
+
+  window.__qxLiveSkin = {
+    stop() {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      try { document.title = origTitle; } catch (_) {}
+      try { history.replaceState(history.state, '', origPath + location.search + location.hash); } catch (_) {}
+      document.querySelectorAll('[data-qx-disp]').forEach(el => {
+        el.style.display = el.dataset.qxDisp;
+        delete el.dataset.qxDisp;
+      });
+      console.log('[Quotex] skin OFF');
+    }
+  };
+
+  console.log('[Quotex] mask + title applied:', location.pathname);
+})();
