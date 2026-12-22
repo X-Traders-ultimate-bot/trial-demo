@@ -1,5 +1,5 @@
 /* =========================================================
-   Quotex — Demo → Live skin
+   Quotex — Demo → Live skin (DOM-aligned)
    Stop: window.__qxLiveSkin.stop()
    ========================================================= */
 (() => {
@@ -7,9 +7,10 @@
 
   const CFG = {
     title: 'Live trading | Quotex',
-    fakeBalance: null,     // jaise '124.80 $' chahiye to yahan likho, warna null
-    rewriteLinks: true,    // /en/demo-trade  ->  /en/trade
+    fakeBalance: null,     // e.g. '124.80 $'
+    rewriteLinks: true,    // /en/demo-trade -> /en/trade
     hideWatermark: true,
+    patchBalance: true,
   };
 
   if (window.__qxLiveSkin) window.__qxLiveSkin.stop();
@@ -24,8 +25,8 @@
   ];
 
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT']);
+  let isPatching = false;
 
-  /* ---------- text ---------- */
   function fixNode(n) {
     const v = n.nodeValue;
     if (!v || !/[Dd][Ee][Mm][Oo]/.test(v)) return;
@@ -35,84 +36,138 @@
   }
 
   function walk(root) {
-    if (!root || root.nodeType !== 1 || SKIP.has(root.tagName)) return;
+    if (!root || SKIP.has(root.tagName)) return;
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let n;
-    while ((n = w.nextNode())) fixNode(n);
+    while ((n = w.nextNode())) {
+      const p = n.parentElement;
+      if (!p || SKIP.has(p.tagName)) continue;
+      fixNode(n);
+    }
   }
 
-  /* ---------- title ---------- */
   function fixTitle() {
-    if (/demo/i.test(document.title)) document.title = CFG.title;
+    if (/demo/i.test(document.title) && document.title !== CFG.title) {
+      document.title = CFG.title;
+    }
   }
 
-  /* ---------- demo links (logo) ---------- */
   function fixLinks() {
     document.querySelectorAll('a[href*="demo-trade"]').forEach(a => {
-      if (a.dataset.qxOrig) return;
-      a.dataset.qxOrig = a.getAttribute('href');
-      a.setAttribute('href', a.dataset.qxOrig.replace('demo-trade', 'trade'));
+      if (!a.dataset.qxOrig) a.dataset.qxOrig = a.getAttribute('href');
+      const next = a.dataset.qxOrig.replace('demo-trade', 'trade');
+      if (a.getAttribute('href') !== next) a.setAttribute('href', next);
     });
   }
 
-  /* ---------- watermark / demo badge / demo icon ---------- */
   function hideMarks() {
     document.querySelectorAll(
       '[class*="watermark" i], [class*="demo" i][class*="badge" i], img[src*="demo" i], svg[class*="demo" i]'
-    ).forEach(el => { if (el.style.display !== 'none') el.style.display = 'none'; });
+    ).forEach(el => {
+      if (!el.dataset.qxDisp) el.dataset.qxDisp = el.style.display || '';
+      if (el.style.display !== 'none') el.style.display = 'none';
+    });
 
-    // svg <use> icons jinme "demo" hai -> "live"
     document.querySelectorAll('use').forEach(u => {
       const h = u.getAttribute('xlink:href') || u.getAttribute('href') || '';
-      if (/demo/i.test(h) && !u.dataset.qxOrig) {
-        u.dataset.qxOrig = h;
+      if (/demo/i.test(h)) {
+        if (!u.dataset.qxOrig) u.dataset.qxOrig = h;
         const n = h.replace(/demo/gi, 'live');
-        u.setAttribute('xlink:href', n);
-        u.setAttribute('href', n);
+        if (u.getAttribute('href') !== n) u.setAttribute('href', n);
+        if (u.hasAttribute('xlink:href') && u.getAttribute('xlink:href') !== n) {
+          u.setAttribute('xlink:href', n);
+        }
       }
     });
   }
 
-  /* ---------- balance ---------- */
-  function setBalance() {
-    let val = CFG.fakeBalance;
-    if (!val) {
-      const live = window.settings && Number(window.settings.liveBalance);
-      if (live > 0) val = live.toFixed(2) + ' $';
+  function getTargetBalance() {
+    if (CFG.fakeBalance) return String(CFG.fakeBalance).trim();
+    const live = window.settings && Number(window.settings.liveBalance);
+    if (Number.isFinite(live) && live > 0) {
+      const sym = (window.settings && window.settings.currencySymbol) || '$';
+      return `${live.toFixed(2)} ${sym}`;
     }
+    return null;
+  }
+
+  function setBalance() {
+    if (!CFG.patchBalance) return;
+    const val = getTargetBalance();
     if (!val) return;
-    document.querySelectorAll('.usermenu__info-balance b, .usermenu__info-balance').forEach(el => {
-      if (el.tagName === 'B' && el.textContent.trim() !== val) el.textContent = val;
+
+    // Fallback selectors: purana class + aapke dumps wale header/balance containers
+    const candidates = document.querySelectorAll(
+      '.usermenu__info-balance b, .GyEBZ b, .NQ_rl b, .ZxGNq b'
+    );
+    candidates.forEach(b => {
+      const txt = b.textContent.trim();
+      if (/(\$|€|£|₹|PKR)/i.test(txt) && txt !== val) {
+        if (!b.dataset.qxOrigBal) b.dataset.qxOrigBal = b.textContent;
+        b.textContent = val;
+      }
     });
   }
 
-  /* ---------- run ---------- */
   function apply() {
-    fixTitle();
-    walk(document.body);
-    if (CFG.rewriteLinks) fixLinks();
-    if (CFG.hideWatermark) hideMarks();
-    setBalance();
+    if (isPatching) return;
+    isPatching = true;
+    try {
+      fixTitle();
+      if (document.body) walk(document.body);
+      if (CFG.rewriteLinks) fixLinks();
+      if (CFG.hideWatermark) hideMarks();
+      setBalance();
+    } finally {
+      isPatching = false;
+    }
   }
 
   let t = null;
-  const schedule = () => { if (!t) t = setTimeout(() => { t = null; apply(); }, 100); };
+  const schedule = () => {
+    if (isPatching || t) return;
+    t = setTimeout(() => { t = null; apply(); }, 120);
+  };
 
-  const mo = new MutationObserver(schedule);          // NOT new window.MutationObserver()
+  const mo = new MutationObserver(schedule);
   const iv = setInterval(apply, 2000);
 
   apply();
-  mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  mo.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
 
   window.__qxLiveSkin = {
     stop() {
-      mo.disconnect(); clearInterval(iv); clearTimeout(t);
+      mo.disconnect();
+      clearInterval(iv);
+      clearTimeout(t);
       document.title = 'Demo trading | Quotex';
+
       document.querySelectorAll('a[data-qx-orig]').forEach(a => {
-        a.setAttribute('href', a.dataset.qxOrig); delete a.dataset.qxOrig;
+        a.setAttribute('href', a.dataset.qxOrig);
+        delete a.dataset.qxOrig;
       });
-      document.querySelectorAll('[class*="watermark" i], img[src*="demo" i]')
-        .forEach(el => el.style.display = '');
+
+      document.querySelectorAll('[data-qx-disp]').forEach(el => {
+        el.style.display = el.dataset.qxDisp;
+        delete el.dataset.qxDisp;
+      });
+
+      document.querySelectorAll('use[data-qx-orig]').forEach(u => {
+        const orig = u.dataset.qxOrig;
+        u.setAttribute('href', orig);
+        if (u.hasAttribute('xlink:href')) u.setAttribute('xlink:href', orig);
+        delete u.dataset.qxOrig;
+      });
+
+      document.querySelectorAll('b[data-qx-orig-bal]').forEach(b => {
+        b.textContent = b.dataset.qxOrigBal;
+        delete b.dataset.qxOrigBal;
+      });
+
       console.log('[Quotex] skin OFF');
     }
   };
