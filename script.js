@@ -1,5 +1,5 @@
 /* =========================================================
-   Quotex — Demo -> Live skin (DOM-aligned)
+   Quotex — URL mask + Demo->Live text/icons + Watermark off
    Stop: window.__qxLiveSkin.stop()
    ========================================================= */
 (() => {
@@ -7,27 +7,54 @@
 
   const CFG = {
     title: 'Live trading | Quotex',
-    fakeBalance: '250.00 $', // apni desired value yahan likho, warna null
-    rewriteLinks: true,      // /en/demo-trade -> /en/trade
+    maskedPath: '/en/trade', // sirf display mask; agar loop aaye to null kar do
+    maskUrl: true,
     hideWatermark: true,
-    patchBalance: true,
   };
 
   if (window.__qxLiveSkin) window.__qxLiveSkin.stop();
 
   const RULES = [
-    [/^DEMO$/, 'LIVE'],
-    [/^demo$/, 'live'],
+    [/^DEMO$/i, 'LIVE'],
     [/\bDemo trading\b/gi, 'Live trading'],
     [/\bDemo account\b/gi, 'Live account'],
-    [/\bDemo\b/g, 'Live'],
-    [/\bdemo\b/g, 'live'],
+    [/\bDemo\b/gi, 'Live'],
   ];
 
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT']);
-  const MONEY_RE = /^\d+(?:,\d{3})*(?:\.\d+)?\s*(?:\$|€|£|₹|PKR)$/i;
+  const origUrl = location.href;
+  const origTitle = document.title;
   let isPatching = false;
+  let lastMaskAt = 0;
 
+  // 1) Loop-safe URL mask (same-origin only, rate-limited)
+  function maskUrl() {
+    if (!CFG.maskUrl || !CFG.maskedPath) return;
+    const now = Date.now();
+    if (now - lastMaskAt < 800) return;
+    if (location.pathname !== CFG.maskedPath) {
+      try {
+        lastMaskAt = now;
+        history.replaceState(history.state, '', CFG.maskedPath + location.search + location.hash);
+      } catch (_) {}
+    }
+  }
+
+  // Hook pushState/replaceState gently so app router doesn't fight it
+  const origPush = history.pushState.bind(history);
+  const origReplace = history.replaceState.bind(history);
+  history.pushState = function (state, unused, url) {
+    const res = origPush(state, unused, url);
+    maskUrl();
+    return res;
+  };
+  history.replaceState = function (state, unused, url) {
+    const res = origReplace(state, unused, url);
+    if (Date.now() - lastMaskAt > 400) maskUrl();
+    return res;
+  };
+
+  // 2) Demo text -> Live (without touching balance numbers)
   function fixNode(n) {
     const v = n.nodeValue;
     if (!v || !/demo/i.test(v)) return;
@@ -47,65 +74,24 @@
     }
   }
 
-  function fixTitle() {
-    if (document.title !== CFG.title) {
-      document.title = CFG.title;
-    }
-  }
-
-  function fixLinks() {
-    document.querySelectorAll('a[href*="demo-trade"]').forEach(a => {
-      if (!a.dataset.qxOrig) a.dataset.qxOrig = a.getAttribute('href');
-      const next = a.dataset.qxOrig.replace('demo-trade', 'trade');
-      if (a.getAttribute('href') !== next) a.setAttribute('href', next);
+  // 3) Demo icons + watermark removal
+  function patchIconsAndWatermark() {
+    document.querySelectorAll('use').forEach(u => {
+      const href = u.getAttribute('href') || u.getAttribute('xlink:href') || '';
+      if (/demo/i.test(href)) {
+        if (!u.dataset.qxOrigHref) u.dataset.qxOrigHref = href;
+        const next = href.replace(/demo/gi, 'live');
+        u.setAttribute('href', next);
+        if (u.hasAttribute('xlink:href')) u.setAttribute('xlink:href', next);
+      }
     });
-  }
 
-  function hideMarks() {
+    if (!CFG.hideWatermark) return;
     document.querySelectorAll(
-      '[class*="watermark" i], [class*="demo" i][class*="badge" i], img[src*="demo" i], svg[class*="demo" i]'
+      '[class*="watermark" i], [class*="demo-watermark" i], [id*="watermark" i], img[src*="watermark" i]'
     ).forEach(el => {
       if (!el.dataset.qxDisp) el.dataset.qxDisp = el.style.display || '';
-      if (el.style.display !== 'none') el.style.display = 'none';
-    });
-
-    document.querySelectorAll('use').forEach(u => {
-      const h = u.getAttribute('xlink:href') || u.getAttribute('href') || '';
-      if (/demo/i.test(h)) {
-        if (!u.dataset.qxOrig) u.dataset.qxOrig = h;
-        const n = h.replace(/demo/gi, 'live');
-        if (u.getAttribute('href') !== n) u.setAttribute('href', n);
-        if (u.hasAttribute('xlink:href') && u.getAttribute('xlink:href') !== n) {
-          u.setAttribute('xlink:href', n);
-        }
-      }
-    });
-  }
-
-  function getTargetBalance() {
-    if (CFG.fakeBalance) return String(CFG.fakeBalance).trim();
-    const live = window.settings && Number(window.settings.liveBalance);
-    if (Number.isFinite(live) && live > 0) {
-      const sym = (window.settings && window.settings.currencySymbol) || '$';
-      return `${live.toFixed(2)} ${sym}`;
-    }
-    return null;
-  }
-
-  function setBalance() {
-    if (!CFG.patchBalance) return;
-    const val = getTargetBalance();
-    if (!val) return;
-
-    const candidates = document.querySelectorAll(
-      '.usermenu__info-balance b, .GyEBZ b, .NQ_rl b, .ZxGNq b, #root b'
-    );
-    candidates.forEach(b => {
-      const txt = b.textContent.trim();
-      if (MONEY_RE.test(txt) && txt !== val) {
-        if (!b.dataset.qxOrigBal) b.dataset.qxOrigBal = b.textContent;
-        b.textContent = val;
-      }
+      el.style.display = 'none';
     });
   }
 
@@ -113,77 +99,54 @@
     if (isPatching) return;
     isPatching = true;
     try {
-      fixTitle();
+      if (document.title !== CFG.title && /demo/i.test(document.title)) {
+        document.title = CFG.title;
+      }
       if (document.body) walk(document.body);
-      if (CFG.rewriteLinks) fixLinks();
-      if (CFG.hideWatermark) hideMarks();
-      setBalance();
+      patchIconsAndWatermark();
+      maskUrl();
     } finally {
       isPatching = false;
     }
   }
 
-  let t = null;
+  let timer = null;
   const schedule = () => {
-    if (isPatching || t) return;
-    t = setTimeout(() => { t = null; apply(); }, 120);
+    if (isPatching || timer) return;
+    timer = setTimeout(() => { timer = null; apply(); }, 180);
   };
 
   const mo = new MutationObserver(schedule);
-  const iv = setInterval(apply, 2000);
-
   apply();
-  mo.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-  });
+  mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
 
-  const titleEl = document.querySelector('title');
-  const titleMo = titleEl
-    ? new MutationObserver(() => {
-        if (!isPatching && document.title !== CFG.title) {
-          document.title = CFG.title;
-        }
-      })
-    : null;
-  if (titleMo && titleEl) {
-    titleMo.observe(titleEl, { childList: true, characterData: true, subtree: true });
-  }
+  const onPop = () => maskUrl();
+  window.addEventListener('popstate', onPop);
 
   window.__qxLiveSkin = {
     stop() {
       mo.disconnect();
-      if (titleMo) titleMo.disconnect();
-      clearInterval(iv);
-      clearTimeout(t);
-      document.title = 'Demo trading | Quotex';
+      clearTimeout(timer);
+      window.removeEventListener('popstate', onPop);
+      history.pushState = origPush;
+      history.replaceState = origReplace;
+      try { history.replaceState(history.state, '', origUrl); } catch (_) {}
+      document.title = origTitle;
 
-      document.querySelectorAll('a[data-qx-orig]').forEach(a => {
-        a.setAttribute('href', a.dataset.qxOrig);
-        delete a.dataset.qxOrig;
+      document.querySelectorAll('use[data-qx-orig-href]').forEach(u => {
+        const orig = u.dataset.qxOrigHref;
+        u.setAttribute('href', orig);
+        if (u.hasAttribute('xlink:href')) u.setAttribute('xlink:href', orig);
+        delete u.dataset.qxOrigHref;
       });
 
       document.querySelectorAll('[data-qx-disp]').forEach(el => {
         el.style.display = el.dataset.qxDisp;
         delete el.dataset.qxDisp;
       });
-
-      document.querySelectorAll('use[data-qx-orig]').forEach(u => {
-        const orig = u.dataset.qxOrig;
-        u.setAttribute('href', orig);
-        if (u.hasAttribute('xlink:href')) u.setAttribute('xlink:href', orig);
-        delete u.dataset.qxOrig;
-      });
-
-      document.querySelectorAll('b[data-qx-orig-bal]').forEach(b => {
-        b.textContent = b.dataset.qxOrigBal;
-        delete b.dataset.qxOrigBal;
-      });
-
       console.log('[Quotex] skin OFF');
     }
   };
 
-  console.log('%c[Quotex] Demo -> Live skin ON', 'color:#0f0;font-weight:bold');
+  console.log('%c[Quotex] Mask + Live skin ON', 'color:#0f0;font-weight:bold');
 })();
