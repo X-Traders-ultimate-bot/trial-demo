@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const VERSION = 20.22;
+  const VERSION = 20.23;
   if (window.qxmask?.stop) { try { window.qxmask.stop(); } catch (_) {} }
 
   document.querySelectorAll(
@@ -52,9 +52,9 @@
   let enabled = true;
   let hiddenByOverlay = false;
   let rafId = 0;
+  let burstUntil = 0;
   let anchorMode = 'none';
   const origTitle = document.title;
-  const timers = [];
 
   const style = document.createElement('style');
   style.id = 'qxmask-v20-style';
@@ -161,8 +161,18 @@
     };
   };
 
-  // Auto-hide when sidebar, menu, popup, modal or scroll covers the LIVE badge area
-  const isCoveredOrHidden = (anchor, rect) => {
+  const isOverlayElement = (el, trigger) => {
+    if (!el) return false;
+    if (trigger && (el === trigger || trigger.contains(el))) return false;
+    return Boolean(el.closest(
+      'aside, nav, [role="dialog"], [role="menu"], ' +
+      '[class*="sidebar" i], [class*="drawer" i], [class*="modal" i]'
+    ));
+  };
+
+  // Auto-hide whenever mobile drawer, sidebar, menu, popup or scroll covers ANY part of the LIVE badge
+  const isCoveredOrHidden = (trigger, header, rect) => {
+    const anchor = trigger || header;
     if (anchor && anchor.isConnected) {
       const ar = anchor.getBoundingClientRect();
       if (ar.width < 2 || ar.height < 2) return true;
@@ -179,29 +189,35 @@
       }
     }
 
-    const cx = Math.min(window.innerWidth - 1, Math.max(0, rect.left + rect.width / 2));
     const cy = Math.min(window.innerHeight - 1, Math.max(0, rect.top + rect.height / 2));
+    const xs = [
+      Math.min(window.innerWidth - 1, Math.max(0, rect.left + 6)),
+      Math.min(window.innerWidth - 1, Math.max(0, rect.left + rect.width / 2)),
+      Math.min(window.innerWidth - 1, Math.max(0, rect.left + rect.width - 6)),
+    ];
 
     const prevVis = cover.style.visibility;
     cover.style.visibility = 'hidden';
-    const topEl = document.elementFromPoint(cx, cy);
-    cover.style.visibility = prevVis;
 
-    if (!topEl) return true;
+    try {
+      for (const cx of xs) {
+        const topEl = document.elementFromPoint(cx, cy);
+        if (!topEl) return true;
+        if (isOverlayElement(topEl, trigger)) return true;
 
-    if (anchor) {
-      const header = anchor.closest('header');
-      const isSame =
-        topEl === anchor ||
-        anchor.contains(topEl) ||
-        topEl.contains(anchor) ||
-        (header && header.contains(topEl));
-      return !isSame;
+        if (trigger) {
+          const onTrigger = topEl === trigger || trigger.contains(topEl);
+          const onHeader = header ? header.contains(topEl) : false;
+          if (!onTrigger && !onHeader) return true;
+        } else if (header && !header.contains(topEl)) {
+          return true;
+        }
+      }
+    } finally {
+      cover.style.visibility = prevVis;
     }
 
-    // Fallback check when no anchor element is found
-    const header = document.querySelector('header');
-    return header ? !header.contains(topEl) : false;
+    return false;
   };
 
   const sync = () => {
@@ -216,17 +232,11 @@
     document.title = origTitle.replace(/\bdemo\b/gi, m => (m === m.toUpperCase() ? 'LIVE' : 'Live'));
 
     const trigger = document.querySelector('qx-usermenu-trigger');
+    const header = trigger?.closest('header') || document.querySelector('header');
     applyIconLayers();
 
     const rect = getRect(trigger);
-    if (!rect) {
-      hiddenByOverlay = true;
-      cover.remove();
-      return;
-    }
-
-    const anchor = trigger || document.querySelector('header');
-    if (isCoveredOrHidden(anchor, rect)) {
+    if (!rect || isCoveredOrHidden(trigger, header, rect)) {
       hiddenByOverlay = true;
       cover.remove();
       return;
@@ -242,26 +252,41 @@
     });
   };
 
-  const schedule = () => {
-    if (!alive || rafId) return;
-    rafId = requestAnimationFrame(() => { rafId = 0; sync(); });
+  const tick = () => {
+    rafId = 0;
+    if (!alive) return;
+    sync();
+    // Keep checking frame-by-frame while drawer/menu slide animations run
+    if (performance.now() < burstUntil) {
+      rafId = requestAnimationFrame(tick);
+    }
   };
 
-  const onClick = () => {
-    timers.push(setTimeout(schedule, 60));
-    timers.push(setTimeout(schedule, 220));
+  const schedule = (ms = 0) => {
+    if (!alive) return;
+    if (ms > 0) burstUntil = Math.max(burstUntil, performance.now() + ms);
+    if (!rafId) rafId = requestAnimationFrame(tick);
   };
+
+  const onInteract = () => schedule(550);
+  const onSimple = () => schedule(0);
 
   const mo = new MutationObserver(ms => {
-    if (ms.some(m => [...m.addedNodes].some(n => n.nodeType === 1 && n !== cover))) schedule();
+    if (ms.some(m => [...m.addedNodes, ...m.removedNodes].some(n => n.nodeType === 1 && n !== cover))) {
+      schedule(250);
+    }
   });
   if (document.documentElement) mo.observe(document.documentElement, { childList: true, subtree: true });
 
-  window.addEventListener('resize', schedule, { passive: true });
-  window.addEventListener('scroll', schedule, { passive: true, capture: true });
-  document.addEventListener('click', onClick, { passive: true, capture: true });
+  window.addEventListener('resize', onSimple, { passive: true });
+  window.addEventListener('scroll', onSimple, { passive: true, capture: true });
+  document.addEventListener('click', onInteract, { passive: true, capture: true });
+  document.addEventListener('transitionrun', onInteract, { passive: true, capture: true });
+  document.addEventListener('transitionend', onSimple, { passive: true, capture: true });
+  document.addEventListener('animationstart', onInteract, { passive: true, capture: true });
+  document.addEventListener('animationend', onSimple, { passive: true, capture: true });
 
-  const iv = setInterval(sync, 300);
+  const iv = setInterval(sync, 250);
   sync();
 
   window.qxmask = {
@@ -298,14 +323,17 @@
     },
     stop() {
       alive = false;
+      burstUntil = 0;
       clearInterval(iv);
-      timers.forEach(t => clearTimeout(t));
-      timers.length = 0;
       if (rafId) cancelAnimationFrame(rafId);
       mo.disconnect();
-      window.removeEventListener('resize', schedule);
-      window.removeEventListener('scroll', schedule, { capture: true });
-      document.removeEventListener('click', onClick, { capture: true });
+      window.removeEventListener('resize', onSimple);
+      window.removeEventListener('scroll', onSimple, { capture: true });
+      document.removeEventListener('click', onInteract, { capture: true });
+      document.removeEventListener('transitionrun', onInteract, { capture: true });
+      document.removeEventListener('transitionend', onSimple, { capture: true });
+      document.removeEventListener('animationstart', onInteract, { capture: true });
+      document.removeEventListener('animationend', onSimple, { capture: true });
       cover.remove();
       style.remove();
       document.title = origTitle;
